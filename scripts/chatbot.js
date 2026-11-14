@@ -27,8 +27,7 @@ function shouldShowHelp(args, command) {
  * - calculateTotalAllocations(): Sums all user allocations, public pool, and jackpot
  * - generateAllocationReport(): Creates detailed report and auto-adjusts ggar's allocation if needed
  * - Admin command 'allocreport': Sends allocation summary to ggar via k-mail
- * - Host funding: one two-source rule for every host — public pool first (up to
- *   700k/day), then the host's own allocation; the operator hosts the same way
+ * - ggar hosting: Now properly deducts from ggar's allocation like other users
  * - Auto-adjustment: If total allocations exceed bot's meat, ggar's allocation is reduced automatically
  */
 var runningGame = false
@@ -70,25 +69,6 @@ function calculateTotalAllocations() {
         jackpot: globalObj.jackpot || 0,
         grandTotal: totalUserAllocations + (globalObj.publicPool || 0)
     };
-}
-
-// Return a whole reserved prize to the host's limits. Used when a game is
-// voided or cannot be listed: the host pays nothing. `funding` is the
-// { public, personal } split recorded at acceptance, so each share goes
-// back to the source it came from — never to a player as meat. The daily
-// public allowance is refunded here too (no game happened), unlike the
-// normal settlement, where the allowance keeps the public share so the
-// 700k/day cap binds prizes, not rolls.
-function refundReservation(sender, funding) {
-    if (funding.public > 0) {
-        globalObj.publicPool = (globalObj.publicPool || 0) + funding.public;
-        var usage = globalObj.publicPoolUsage && globalObj.publicPoolUsage[sender.toLowerCase()];
-        if (usage) usage.used = Math.max(0, (usage.used || 0) - funding.public);
-    }
-    if (funding.personal > 0) {
-        var donor = globalObj.donorTable[sender.toLowerCase()];
-        if (donor) donor.allocated += funding.personal;
-    }
 }
 
 // Generate all-time leaderboard for public consumption
@@ -353,79 +333,64 @@ function main(sender, message) {
                break;
             }
 
-            // Funding: one rule for every host, no per-player branches.
-            // The prize is reserved from the public pool first (up to the
-            // host's remaining 700k/day allowance and the pool balance),
-            // and any remainder from the host's own allocation. `funding`
-            // records how much came from each source, so the unspent
-            // remainder goes back to the right place at settlement and the
-            // whole reservation goes back on a void. The daily allowance
-            // is charged only the public share, so the 700k/day cap binds
-            // public prizes, not rolls.
-            var funding = { public: 0, personal: 0 };
-            var hostKey = sender.toLowerCase();
-            if (!globalObj.publicPoolUsage) globalObj.publicPoolUsage = {};
-            if (!globalObj.publicPoolUsage[hostKey] || globalObj.publicPoolUsage[hostKey].date !== todayStr()) {
-               globalObj.publicPoolUsage[hostKey] = { date: todayStr(), used: 0 };
+            // Admin/ggar handling - still need to track allocation for ggar
+            if (sender === "ggar" || toInt(sender) === "3118267") {
+               // For ggar, we need to track allocation like a normal user
+               if (sender === "ggar") {
+                  // Initialize ggar in donor table if not exists
+                  if (!globalObj.donorTable["ggar"]) {
+                     globalObj.donorTable["ggar"] = { total: 0, allocated: 0 };
+                  }
+                  // Check if ggar has enough allocation
+                  if (globalObj.donorTable["ggar"].allocated < prize) {
+                     chatPrivate(sender, "insufficient allocation to host this game. you need " + numberWithCommas(prize) + " but only have " + numberWithCommas(globalObj.donorTable["ggar"].allocated) + " allocated. use 'allocreport' to check status.");
+                     validPrice = false;
+                     break;
+                  }
+               }
+               validPrice = true;
+            } else {
+               // New funding system for everyone else
+               var isPublic = false
+               // Initialize public pool usage tracking
+               if (!globalObj.publicPoolUsage) globalObj.publicPoolUsage = {};
+               if (!globalObj.publicPoolUsage[sender.toLowerCase()] || globalObj.publicPoolUsage[sender.toLowerCase()].date !== todayStr()) {
+                  globalObj.publicPoolUsage[sender.toLowerCase()] = { date: todayStr(), used: 0 };
+               }
+               var pubUsed = globalObj.publicPoolUsage[sender.toLowerCase()].used || 0;
+
+               // Try public pool first (700k/day limit)
+               if (pubUsed + prize <= 700000 && (globalObj.publicPool || 0) >= prize) {
+                  validPrice = true;
+                  // Deduct from public pool
+                  isPublic = true
+                  
+               } else {
+                  // Fallback to personal allocation
+                  var donor = globalObj.donorTable[sender.toLowerCase()];
+                  if (donor && donor.allocated >= prize) {
+                     validPrice = true;
+                     // Deduct from personal allocation
+                     
+                  }
+               }
+
+               if (!validPrice) {
+                  chatPrivate(sender, "...not have enough hosting funds. u may host up to 700k per day from public pool or use ur allocated funds from donations..");
+               }
             }
-            var pubUsed = globalObj.publicPoolUsage[hostKey].used || 0;
-            var publicRemaining = Math.max(0, 700000 - pubUsed);
-            var fromPublic = Math.min(prize, publicRemaining, globalObj.publicPool || 0);
-            var fromPersonal = prize - fromPublic;
-            var donor = globalObj.donorTable[hostKey];
-            var personalAvailable = donor ? Math.max(0, donor.allocated || 0) : 0;
-            if (fromPersonal > personalAvailable) {
-               chatPrivate(sender, "...not have enough hosting funds. u may host up to 700k per day from public pool or use ur allocated funds from donations..");
-               validPrice = false;
-               break;
-            }
-            validPrice = true;
-            funding.public = fromPublic;
-            funding.personal = fromPersonal;
-            globalObj.publicPool = (globalObj.publicPool || 0) - fromPublic;
-            globalObj.publicPoolUsage[hostKey].used += fromPublic;
-            if (fromPersonal > 0) donor.allocated -= fromPersonal;
             if (validPrice) { //50 meat for package, if winner in ronin
-                // Pick a ticket item with 10+ in stock. Shuffled scan, not a
-                // random-pick loop: the old loop spun forever when no ticket
-                // item had 10+ in stock (one cause of the Oct 18 freeze).
-                var shuffledTickets = ticketList.slice();
-                for (var si = shuffledTickets.length - 1; si > 0; si--) {
-                    var sj = Math.floor(Math.random() * (si + 1));
-                    var tmp = shuffledTickets[si]; shuffledTickets[si] = shuffledTickets[sj]; shuffledTickets[sj] = tmp;
-                }
                 var foundItem = false;
                 var item;
-                for (var ti = 0; ti < shuffledTickets.length; ti++) {
-                    var candidate = Item.get(shuffledTickets[ti]);
-                    if (itemAmount(candidate) >= 10) {
-                        item = candidate;
+                while (!foundItem) {
+                    item = Item.get(ticketList[Math.floor(Math.random() * ticketList.length)])
+                    if (itemAmount(item) >= 10) {
                         foundItem = true;
-                        break;
                     }
-                }
-                if (!foundItem) {
-                    // No tickets in stock: refund the full reservation to the
-                    // host limit and do not start a game.
-                    refundReservation(sender, funding);
-                    bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json");
-                    chatPrivate(sender, "out of tickets right now, please tell ggar to restock. your hosting funds were not used.");
-                    break;
                 }
                 refreshShop();
                 if (!runningGame && Object.keys(getShop()).length === 0) {
                     print(putShopConfirm(100, 1, 10, item));
-                    // Verify the listing actually landed. A failed listing used
-                    // to leave runningGame=true with an empty shop, so the game
-                    // ended at once and paid the previous game's winner from
-                    // the stale shop log.
-                    refreshShop();
-                    if (shopAmount(item) < 10) {
-                        refundReservation(sender, funding);
-                        bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json");
-                        chatPrivate(sender, "couldn't list the tickets, game cancelled. your hosting funds were not used.");
-                        break;
-                    }
                     runningGame = true;
                     chatGames("AR requested by " + sender + " with prize 1d" + numberWithCommas(prize) + " meat !!")
                     var cycles = 0;
@@ -435,28 +400,10 @@ function main(sender, message) {
                         if (Object.keys(getShop()).length === 0) {
                             runningGame = false;
                             //post game handle
-                            if (gameSize <= 0) {
-                                // Nobody bought a ticket: void the game. No
-                                // winner, no payout, no jackpot roll, no game
-                                // counted — and the host's full prize goes
-                                // back to their host limit.
-                                refundReservation(sender, funding);
-                                bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json");
-                                chatGames("no tickets sold, game cancelled. no winner, no payout.");
-                                break;
-                            }
                             var shopLog = getShopLog()
                             //print(shopInv)
                             var winnerIndex = Math.floor(Math.random() * gameSize) + 1
-                            var match = (shopLog[winnerIndex - 1] || "").match(/ (\d\d:\d\d:\d\d) (.*) bought (\d*) \((.*)\)/)
-                            if (!match) {
-                                // Shop log entry missing or unparsable: void
-                                // instead of paying a stale winner.
-                                refundReservation(sender, funding);
-                                bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json");
-                                chatGames("couldn't read the ticket sales, game cancelled. no winner, no payout.");
-                                break;
-                            }
+                            var match = shopLog[winnerIndex - 1].match(/ (\d\d:\d\d:\d\d) (.*) bought (\d*) \((.*)\)/)
                             var winner = match[2]
                             var boughtTime = match[1]
                             var ticketName = match[4]
@@ -488,20 +435,16 @@ function main(sender, message) {
                             jackpotmsg += "congrats on ggame #" + numberWithCommas(globalObj.gamesCount) + "!!"
                             chatGames(jackpotmsg)
 
-                            // Settlement: only the rolled amount leaves the host's
-                            // funds. Pay it out of the public share first; the
-                            // unspent remainder of each share goes back to the
-                            // source it came from — never to a player as meat.
-                            // The daily public allowance was already charged
-                            // the public share at acceptance and is not
-                            // refunded, so the 700k/day cap binds prizes,
-                            // not rolls.
-                            var payPublic = Math.min(amount, funding.public);
-                            var payPersonal = amount - payPublic;
-                            globalObj.publicPool += (funding.public - payPublic);
-                            if (funding.personal - payPersonal > 0) {
-                                var donor = globalObj.donorTable[sender.toLowerCase()];
-                                if (donor) donor.allocated += (funding.personal - payPersonal);
+                            if (isPublic) {
+                                globalObj.publicPool -= amount
+                                globalObj.publicPoolUsage[sender.toLowerCase()].used += amount;
+                            } else if (sender === "ggar") {
+                                // Deduct from ggar's allocation
+                                if (globalObj.donorTable["ggar"]) {
+                                    globalObj.donorTable["ggar"].allocated -= amount;
+                                }
+                            } else {
+                                globalObj.donorTable[sender.toLowerCase()].allocated -= amount;
                             }
                             
                             bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json")
@@ -529,36 +472,13 @@ function main(sender, message) {
                             gameSize = 10 - shopAmount(item)
                             takeShop(item)
                         }
-                        if (cycles > 12 * GAME_TIME + 60) {
-                            // Safety valve: never spin forever. Pull whatever is
-                            // left, refund the host in full, and stop.
-                            takeShop(item)
-                            runningGame = false;
-                            refundReservation(sender, funding);
-                            bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json");
-                            chatGames("game timed out, cancelled. hosting funds were not used.");
-                            break;
-                        }
                         
                     }
                 } else {
-                    // A game is already running, or a stale listing is wedging
-                    // the shop. Either way the host pays nothing: the prize was
-                    // reserved before this check, so refund it in full.
-                    refundReservation(sender, funding);
-                    bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json");
-                    if (!runningGame) {
-                        // No game is running but the shop is not empty: a previous
-                        // game crashed or timed out leaving tickets listed. Clear
-                        // them so the next host can play instead of hitting this
-                        // branch (and leaking a reservation) forever.
-                        var stale = getShop();
-                        for (var staleItem in stale) takeShop(Item.get(staleItem));
-                        chatPrivate(sender, "the shop had a stale listing from a crashed game, i cleared it. your hosting funds were not used — please host again.");
-                    } else {
-                        chatPrivate(sender, "game already running");
-                    }
+                    chatPrivate(sender, "game already running")
                 }
+            } else {
+                chatPrivate(sender, "i dont have enough meat or prize amt is invalid. (i have " + numberWithCommas(myMeat()) + " meat, " + numberWithCommas(globalObj.jackpot) + " is jackpot, " + numberWithCommas(globalObj.publicPool) + " is public)")
             }
             break;
         case "roll":
