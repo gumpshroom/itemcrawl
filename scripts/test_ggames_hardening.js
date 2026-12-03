@@ -449,15 +449,28 @@ fireTicks(3);
 check("retry: winner paid once the log catches up", paidMeat("r1", 45000, "you won ggame"));
 check("retry: game closed, counted", savedState().gamesCount === 1 && !savedState().activeGame);
 
-// ---------- 23. draw fallback: sales found even with unparseable serials ----------
+// ---------- 23. unparseable serials: no trustworthy anchor, so never pay ----------
 resetFixture(); stockValidItem(); rigRandom(0, 0.5, 0.5);
 F.noSerials = true;
 const fb = ["f1","f2","f3","f4","f5","f6","f7","f8","f9","f10"];
 F.sellPlan = { at: 1, amount: 0, entries: fb.map((b, i) => entry(b, "06:0" + i + ":00")) };
 main = loadBot(baseState({ donorTable: { hosta: { total: 0, allocated: 500000 } } }));
 main("hosta", "host 100k");
-fireTicks(2);
-check("fallback: winner paid from the newest-sales scan", paidMeat("f1", 45000, "you won ggame"));
+fireTicks(6); // settle retries, then voids rather than guessing a winner
+check("unanchored: game voided, nobody paid", announced("game void") && !paidMeat("f1", 45000) && savedState().gamesCount === 0);
+
+// ---------- 25. polluted window: start serial understated by a truncated capture ----------
+resetFixture(); stockValidItem(); rigRandom(0, 0.5, 0.5);
+const olds = ["o1","o2","o3","o4"];
+F.shopLog = olds.map((b, i) => entry(b, "07:0" + i + ":00"));
+F.logFrozenAt = 2; // the game-start capture only sees serials 1-2 of 1-4
+const pb = ["p1","p2","p3","p4","p5","p6","p7","p8","p9","p10"];
+F.sellPlan = { at: 1, amount: 0, entries: pb.map((b, i) => entry(b, "08:0" + i + ":00")) };
+main = loadBot(baseState({ donorTable: { hosta: { total: 0, allocated: 500000 } } }));
+main("hosta", "host 100k");
+F.logFrozenAt = null; // the settle read is complete: window holds 12, sold is 10
+fireTicks(3);
+check("polluted window: newest buyer p1 paid, not an old buyer", paidMeat("p1", 45000, "you won ggame") && !paidMeat("o3", 45000) && !paidMeat("o4", 45000));
 
 // ---------- 24. ticket floor: 9x the minimum but under 1,000 meat is still junk ----------
 resetFixture();

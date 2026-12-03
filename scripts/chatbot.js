@@ -1033,38 +1033,57 @@ function tickAR(g) {
         }
     }
 }
-// Collect this game's ticket sales from the shop log. Primary source:
-// entries with serials above the serial captured when the game was
-// created (the log is newest-first and serial-prefixed — proven live
-// 2026-12-03). Fallback: if the window comes up short, the newest
-// gameSize sales of this item in the whole log — sound because the
-// shop was empty when the game listed and only this game's tickets of
-// the item were on sale while it ran. Returned in sale order.
+// Collect this game's ticket sales from the shop log. The log is
+// newest-first and serial-prefixed (proven live 2026-12-03), but its
+// fetches can come back TRUNCATED under load — a truncated read loses
+// the newest sales and understates the newest serial, which poisoned
+// both directions of a naive serial window in production (games
+// voiding with "0 sales logged", and a game-start serial captured
+// below older sales of the same item). So the draw only pays when
+// the evidence is consistent:
+//   window == sold:  sales with serials above the game-start serial
+//                    are exactly the tickets sold — pay from them.
+//   window >  sold:  the start serial was understated (truncated
+//                    capture); this game's sales are still the
+//                    NEWEST sales of the item — pay from those,
+//                    after checking they all sit above the serial.
+//   window <  sold:  the log read cannot prove who bought — never
+//                    guess. settleAR retries, then voids + refunds.
 function collectSaleEntries(g) {
     var fullLog = getShopLog()
     var all = []
-    var windowed = []
     for (var li = 0; li < fullLog.length; li++) {
         var line = String(fullLog[li])
         var em = line.match(/ (\d\d:\d\d:\d\d) (.*) bought (\d+) \((.*)\)/)
         if (!em || em[4] !== g.itemName) continue
         var sm = line.match(/^(\d+):/)
-        var entry = { time: em[1], buyer: em[2], qty: em[3], serial: sm ? toInt(sm[1]) : 0 }
-        all.push(entry)
-        if (entry.serial > (g.logSerial || 0)) windowed.push(entry)
+        all.push({ time: em[1], buyer: em[2], qty: em[3], serial: sm ? toInt(sm[1]) : 0 })
     }
-    var entries = windowed
-    if (entries.length < g.gameSize && all.length > entries.length) {
-        var have = {}
-        for (var hi = 0; hi < entries.length; hi++) have[entries[hi].serial + "|" + entries[hi].buyer] = true
-        for (var ai = 0; ai < all.length && entries.length < g.gameSize; ai++) {
-            var key = all[ai].serial + "|" + all[ai].buyer
-            if (!have[key]) { have[key] = true; entries.push(all[ai]) }
+    var windowed = []
+    for (var wi = 0; wi < all.length; wi++) {
+        if (all[wi].serial > (g.logSerial || 0)) windowed.push(all[wi])
+    }
+    var entries = []
+    var mode = "short"
+    if (g.gameSize > 0 && windowed.length === g.gameSize) {
+        entries = windowed
+        mode = "window"
+    } else if (g.gameSize > 0 && windowed.length > g.gameSize) {
+        var newest = all.slice(0, g.gameSize)
+        var allAbove = newest.length === g.gameSize
+        for (var ni = 0; ni < newest.length; ni++) {
+            if (newest[ni].serial <= (g.logSerial || 0)) allAbove = false
+        }
+        if (allAbove) {
+            entries = newest
+            mode = "newest"
         }
     }
     entries.sort(function (a, b) { return a.serial - b.serial })
-    var newest = fullLog.length > 0 ? String(fullLog[0]).match(/^(\d+):/) : null
-    return { entries: entries, logLength: fullLog.length, newestSerial: newest ? toInt(newest[1]) : 0 }
+    var refundList = windowed.slice()
+    refundList.sort(function (a, b) { return a.serial - b.serial })
+    var newestSm = fullLog.length > 0 ? String(fullLog[0]).match(/^(\d+):/) : null
+    return { entries: entries, refundList: refundList, logLength: fullLog.length, newestSerial: newestSm ? toInt(newestSm[1]) : 0, windowCount: windowed.length, mode: mode }
 }
 function settleAR(g) {
     var sender = g.host
@@ -1080,7 +1099,7 @@ function settleAR(g) {
     // The host and the last two games' winners sit out the draw.
     var found = collectSaleEntries(g)
     var saleEntries = found.entries
-    print("settle check: sold=" + gameSize + " entries=" + saleEntries.length + " logLength=" + found.logLength + " newestSerial=" + found.newestSerial + " gameSerial=" + (g.logSerial || 0) + " attempt=" + (g.settleAttempts || 0))
+    print("settle check: sold=" + gameSize + " entries=" + saleEntries.length + " window=" + found.windowCount + " mode=" + found.mode + " logLength=" + found.logLength + " newestSerial=" + found.newestSerial + " gameSerial=" + (g.logSerial || 0) + " attempt=" + (g.settleAttempts || 0))
     if (gameSize > 0 && saleEntries.length < gameSize && (g.settleAttempts || 0) < 3) {
         // the shop log read can lag or come back stale under load —
         // production games voided with "0 sales logged" while their
@@ -1094,8 +1113,8 @@ function settleAR(g) {
     g.phase = "settling"
     saveGlobal()
     if (gameSize <= 0 || saleEntries.length < gameSize) {
-        gameAnnounce(g, "game void.. the ticket sales didnt check out (" + saleEntries.length + " of " + gameSize + " sales logged) so im refunding all the buyers, no prize paid")
-        refundBuyers(saleEntries, ticketPrice)
+        gameAnnounce(g, "game void.. the ticket sales didnt check out (" + found.windowCount + " of " + gameSize + " sales logged) so im refunding all the buyers, no prize paid")
+        refundBuyers(found.refundList, ticketPrice)
         if (!testMode) { globalObj.lastGameEndAt = Date.now() }
         globalObj.activeGame = null
         saveGlobal()
