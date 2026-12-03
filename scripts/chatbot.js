@@ -539,8 +539,14 @@ function main(sender, message) {
                             pullAt: 0
                         }
                         saveGlobal()
+                        if (!ensureGameTimer()) {
+                            takeShop(item)
+                            globalObj.activeGame = null
+                            saveGlobal()
+                            chatPrivate(sender, "something broke trying to run the game clock, game cancelled. nothing was charged..")
+                            break
+                        }
                         gameAnnounce(globalObj.activeGame, "AR requested by " + sender + " with prize 1d" + numberWithCommas(prize) + " meat !! tickets r " + ticketItemName + " at " + numberWithCommas(ticketPrice) + " meat each in my store (mall price ~" + numberWithCommas(mallPrice(item)) + "), limit 1 per person" + (globalObj.recentWinners.length > 0 ? ".. sitting out this draw (won recently): " + globalObj.recentWinners.join(", ") : ""))
-                        ensureGameTimer()
                     }
                 } else {
                     chatPrivate(sender, "game already running")
@@ -794,8 +800,14 @@ function main(sender, message) {
                 phaseAt: Date.now()
             }
             saveGlobal()
+            if (!ensureGameTimer()) {
+                for (var sh3 = 0; sh3 < shelfNames.length; sh3++) takeShop(Item.get(shelfNames[sh3]))
+                globalObj.activeGame = null
+                saveGlobal()
+                chatPrivate(sender, "something broke trying to run the game clock, game cancelled..")
+                break
+            }
             gameAnnounce(globalObj.activeGame, "nobody wants it!! first 5 ppl to pm me 'join' play.. the shelf: " + shelfNames.map(function (n) { return n + " (" + numberWithCommas(shelfValues[n]) + " meat)" }).join(", ") + ". when everyones in ill pm the players, then u pm me ur pick and if ur the only one who picked it, its urs!!")
-            ensureGameTimer()
             break;
         case "join":
             var jg = globalObj.activeGame
@@ -929,9 +941,21 @@ function refundBuyers(entries, ticketPrice) {
 var gameTimer = null
 var gameTickBusy = false
 function ensureGameTimer() {
-    if (gameTimer) return
-    gameTimer = new java.util.Timer("ggames", true)
-    var task = new java.util.TimerTask({
+    if (gameTimer) return true
+    // this runtime does not expose the `java` global (proven live
+    // 2026-12-03: ReferenceError at first use) — Packages is the route
+    var ju = null
+    if (typeof Packages !== "undefined" && Packages.java && Packages.java.util) {
+        ju = Packages.java.util
+    } else if (typeof java !== "undefined" && java.util) {
+        ju = java.util
+    }
+    if (!ju) {
+        print("no timer available in this runtime, games cannot run")
+        return false
+    }
+    gameTimer = new ju.Timer("ggames", true)
+    var task = new ju.TimerTask({
         run: function () {
             try {
                 tickGame()
@@ -941,6 +965,7 @@ function ensureGameTimer() {
         }
     })
     gameTimer.schedule(task, 1000, 1000)
+    return true
 }
 function tickGame() {
     var g = globalObj.activeGame

@@ -45,7 +45,9 @@ class FakeTimer {
   constructor() { this.tasks = []; F.timers.push(this); }
   schedule(task, delay, period) { this.tasks.push(task); }
 }
-globalThis.java = { util: { Timer: FakeTimer, TimerTask: FakeTimerTask } };
+// the live runtime does NOT expose a `java` global (proven 2026-12-03) —
+// the bot reaches the timer through Packages, so the stub does the same
+globalThis.Packages = { java: { util: { Timer: FakeTimer, TimerTask: FakeTimerTask } } };
 
 const kolmafiaStub = {
   fileToBuffer: () => F.globalObjJson,
