@@ -101,10 +101,8 @@ globalObj.lastGameEndAt = globalObj.lastGameEndAt ? globalObj.lastGameEndAt : 0
 globalObj.processedKmailIds = globalObj.processedKmailIds ? globalObj.processedKmailIds : []
 globalObj.recentWinners = globalObj.recentWinners ? globalObj.recentWinners : []
 globalObj.activeGame = globalObj.activeGame ? globalObj.activeGame : null
-if (globalObj.activeGame) {
-    // a game was live when the bot last stopped — resume its timer
-    try { ensureGameTimer() } catch (e) { print("couldnt resume the game timer: " + e) }
-}
+// a game live across a restart needs no resume code: its state is in
+// ggamesGlobalObj.json and the ticker's next tick picks it up as-is
 globalObj.fofPending = globalObj.fofPending ? globalObj.fofPending : null
 globalObj.lastFofAt = globalObj.lastFofAt ? globalObj.lastFofAt : 0
 globalObj.totalPaidOut = globalObj.totalPaidOut ? globalObj.totalPaidOut : 0
@@ -261,6 +259,16 @@ for (var i = 0; i < sortedAllTimeDonors.length; i++) {
 function main(sender, message) {
     // Never react to our own messages: replying to ourselves is what caused
     // the reply-loop StackOverflowError behind the 2026-12-02 chat ban.
+    // game clock tick: ggames-ticker.ash PMs the bot "ggames-tick" every
+    // 30s — that self-PM is the only clock this runtime gives a chatbot
+    // script (its JS sandbox exposes no Java timers at all), and each
+    // tick advances any live game's state machine a step. Only the bot
+    // itself can send it (the sender is server-set), and it is never
+    // treated as a player message or replied to.
+    if ((sender === myName() || (/^\d+$/.test(sender) && toInt(sender) === myId())) && message.trim() === "ggames-tick") {
+        tickGame()
+        return
+    }
     if (sender === myName()) {
         return
     }
@@ -515,12 +523,13 @@ function main(sender, message) {
                     if (Object.keys(getShop()).length === 0) {
                         chatPrivate(sender, "couldnt list the tickets, game cancelled. nothing was charged..")
                     } else {
-                        // Timer-driven state machine (2026-12-03): the game
-                        // state lives in ggamesGlobalObj.json and a
-                        // java.util.Timer advances it (tickGame) — main()
-                        // returns NOW, so donations and other commands keep
-                        // processing while a game runs. The old blocking
-                        // wait loop stalled the whole event queue ~7 min.
+                        // Tick-driven state machine (2026-12-03): the game
+                        // state lives in ggamesGlobalObj.json and the
+                        // ticker's 30s self-PMs advance it (tickGame) —
+                        // main() returns NOW, so donations and other
+                        // commands keep processing while a game runs. The
+                        // old blocking wait loop stalled the whole event
+                        // queue for ~7 minutes per game.
                         globalObj.activeGame = {
                             type: "ar",
                             phase: "open",
@@ -539,13 +548,6 @@ function main(sender, message) {
                             pullAt: 0
                         }
                         saveGlobal()
-                        if (!ensureGameTimer()) {
-                            takeShop(item)
-                            globalObj.activeGame = null
-                            saveGlobal()
-                            chatPrivate(sender, "something broke trying to run the game clock, game cancelled. nothing was charged..")
-                            break
-                        }
                         gameAnnounce(globalObj.activeGame, "AR requested by " + sender + " with prize 1d" + numberWithCommas(prize) + " meat !! tickets r " + ticketItemName + " at " + numberWithCommas(ticketPrice) + " meat each in my store (mall price ~" + numberWithCommas(mallPrice(item)) + "), limit 1 per person" + (globalObj.recentWinners.length > 0 ? ".. sitting out this draw (won recently): " + globalObj.recentWinners.join(", ") : ""))
                     }
                 } else {
@@ -800,13 +802,6 @@ function main(sender, message) {
                 phaseAt: Date.now()
             }
             saveGlobal()
-            if (!ensureGameTimer()) {
-                for (var sh3 = 0; sh3 < shelfNames.length; sh3++) takeShop(Item.get(shelfNames[sh3]))
-                globalObj.activeGame = null
-                saveGlobal()
-                chatPrivate(sender, "something broke trying to run the game clock, game cancelled..")
-                break
-            }
             gameAnnounce(globalObj.activeGame, "nobody wants it!! first 5 ppl to pm me 'join' play.. the shelf: " + shelfNames.map(function (n) { return n + " (" + numberWithCommas(shelfValues[n]) + " meat)" }).join(", ") + ". when everyones in ill pm the players, then u pm me ur pick and if ur the only one who picked it, its urs!!")
             break;
         case "join":
@@ -912,12 +907,13 @@ function main(sender, message) {
 }
 
 // ---- game engine (2026-12-03) ----
-// Games are timer-driven state machines persisted in ggamesGlobalObj.json
-// (globalObj.activeGame). main() starts a game and returns immediately; a
-// java.util.Timer ticks tickGame() every second. This replaces both the
-// old blocking in-main() game loop (which stalled every other event for
-// the length of a game) and the long-dead heartbeat.ash (never wired into
-// this installation's startup; last seen in a June 2024 session log).
+// Games are tick-driven state machines persisted in ggamesGlobalObj.json
+// (globalObj.activeGame). main() starts a game and returns immediately;
+// ggames-ticker.ash PMs the bot every 30s and each of those events calls
+// tickGame(). This replaces the old blocking in-main() game loop (which
+// stalled every other event for the length of a game). A Java timer is
+// NOT possible here: this runtime's JS sandbox exposes no Java access
+// (no `java` global, no `Packages` — both proven live 2026-12-03).
 function saveGlobal() {
     bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json")
 }
@@ -938,35 +934,7 @@ function refundBuyers(entries, ticketPrice) {
         }
     }
 }
-var gameTimer = null
 var gameTickBusy = false
-function ensureGameTimer() {
-    if (gameTimer) return true
-    // this runtime does not expose the `java` global (proven live
-    // 2026-12-03: ReferenceError at first use) — Packages is the route
-    var ju = null
-    if (typeof Packages !== "undefined" && Packages.java && Packages.java.util) {
-        ju = Packages.java.util
-    } else if (typeof java !== "undefined" && java.util) {
-        ju = java.util
-    }
-    if (!ju) {
-        print("no timer available in this runtime, games cannot run")
-        return false
-    }
-    gameTimer = new ju.Timer("ggames", true)
-    var task = new ju.TimerTask({
-        run: function () {
-            try {
-                tickGame()
-            } catch (e) {
-                print("game tick error: " + e)
-            }
-        }
-    })
-    gameTimer.schedule(task, 1000, 1000)
-    return true
-}
 function tickGame() {
     var g = globalObj.activeGame
     if (!g) return

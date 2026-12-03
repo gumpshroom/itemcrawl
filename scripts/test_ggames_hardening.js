@@ -30,24 +30,12 @@ function resetFixture() {
     chatMacroCalls: [],
     visits: [],
     buyCalls: [],
-    timers: [],
     randomValues: [],
     randomIdx: 0,
   };
 }
 resetFixture();
 
-class FakeTimerTask {
-  constructor(obj) { this.runFn = obj.run; }
-  run() { this.runFn(); }
-}
-class FakeTimer {
-  constructor() { this.tasks = []; F.timers.push(this); }
-  schedule(task, delay, period) { this.tasks.push(task); }
-}
-// the live runtime does NOT expose a `java` global (proven 2026-12-03) —
-// the bot reaches the timer through Packages, so the stub does the same
-globalThis.Packages = { java: { util: { Timer: FakeTimer, TimerTask: FakeTimerTask } } };
 
 const kolmafiaStub = {
   fileToBuffer: () => F.globalObjJson,
@@ -125,11 +113,13 @@ Math.random = () => {
   return 0.5;
 };
 
+let currentMain = null;
 function loadBot(startObj) {
   delete require.cache[require.resolve("./chatbot.js")];
   F.globalObjJson = JSON.stringify(startObj);
   F.savedJson = null;
-  return require("./chatbot.js").main;
+  currentMain = require("./chatbot.js").main;
+  return currentMain;
 }
 function savedState() { return JSON.parse(F.savedJson); }
 function baseState(overrides) {
@@ -149,10 +139,11 @@ function pmTo(name, part) {
   return F.chatPrivateCalls.some((c) => c.to === name && c.msg.includes(part));
 }
 function announced(part) { return F.chatMacroCalls.some((m) => m.includes(part)); }
+// the live game clock is ggames-ticker.ash PMing the bot "ggames-tick"
+// every 30s; the tests drive the exact same path through main()
 function fireTicks(n) {
-  const t = F.timers[F.timers.length - 1];
-  if (!t || t.tasks.length === 0) throw new Error("no game timer to fire");
-  for (let i = 0; i < (n || 1); i++) t.tasks[0].run();
+  if (!currentMain) throw new Error("no bot loaded");
+  for (let i = 0; i < (n || 1); i++) currentMain("ggames", "ggames-tick");
 }
 // pickTicketName shuffles the 52-item list: exactly 51 randoms, then the
 // draw consumes winPick, amountRoll, jackpotRoll in that order. If the
@@ -352,11 +343,12 @@ main = loadBot(st);
 fireTicks(4); // sales land, both pull warnings, the pull itself, then settle
 check("pull: partial game settles on 7 sales", paidMeat("t1", 45000, "you won ggame") && savedState().gamesCount === 1);
 
-// ---------- 17. timer resumes a live game at load ----------
+// ---------- 17. a game live across a restart resumes on the next tick ----------
 resetFixture(); stockValidItem();
-const timersBefore = F.timers.length;
-main = loadBot(baseState({ activeGame: { type: "ar", phase: "open", host: "hosta", prize: 100000, isPublic: false, testMode: false, itemName: "milk of magnesium", ticketPrice: 200, logMark: 0, gameSize: 10, startedAt: Date.now(), warned60: true, warned30: true, pulled: false, pullAt: 0 } }));
-check("resume: a timer is created for a game live at load", F.timers.length > timersBefore);
+F.shop["milk of magnesium"] = 10;
+main = loadBot(baseState({ activeGame: { type: "ar", phase: "open", host: "hosta", prize: 100000, isPublic: false, testMode: false, itemName: "milk of magnesium", ticketPrice: 200, logMark: 0, gameSize: 10, startedAt: Date.now() - 500000, warned60: true, warned30: true, pulled: false, pullAt: 0 } }));
+fireTicks(2); // pull (0 sold -> gameSize 0), then the void settle
+check("resume: persisted game is picked up and voided by ticks", announced("game void") && !savedState().activeGame);
 
 // ---------- 18. friend or foe ----------
 resetFixture();
