@@ -265,7 +265,7 @@ function main(sender, message) {
     // tick advances any live game's state machine a step. Only the bot
     // itself can send it (the sender is server-set), and it is never
     // treated as a player message or replied to.
-    if ((sender === myName() || (/^\d+$/.test(sender) && toInt(sender) === myId())) && message.trim() === "ggames-tick") {
+    if ((sender === myName() || (/^\d+$/.test(sender) && toInt(sender) === myId())) && /^ggames-tick( \d+)?$/.test(message.trim())) {
         tickGame()
         return
     }

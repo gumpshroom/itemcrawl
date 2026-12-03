@@ -139,11 +139,13 @@ function pmTo(name, part) {
   return F.chatPrivateCalls.some((c) => c.to === name && c.msg.includes(part));
 }
 function announced(part) { return F.chatMacroCalls.some((m) => m.includes(part)); }
-// the live game clock is ggames-ticker.ash PMing the bot "ggames-tick"
-// every 30s; the tests drive the exact same path through main()
+// the live game clock is ggames-ticker.ash PMing the bot "ggames-tick N"
+// every 30s (N increments — the chat server drops identical repeats);
+// the tests drive the exact same path through main()
+let tickCounter = 0;
 function fireTicks(n) {
   if (!currentMain) throw new Error("no bot loaded");
-  for (let i = 0; i < (n || 1); i++) currentMain("ggames", "ggames-tick");
+  for (let i = 0; i < (n || 1); i++) currentMain("ggames", "ggames-tick " + (++tickCounter));
 }
 // pickTicketName shuffles the 52-item list: exactly 51 randoms, then the
 // draw consumes winPick, amountRoll, jackpotRoll in that order. If the

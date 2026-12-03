@@ -9,15 +9,19 @@
 // replaces — it was never wired into this installation's startup, and
 // its 10-minute cadence was too slow to run games on anyway).
 //
-// Started from login.txt, right after `chat`.
+// Started from login.txt, right after `chat`. The counter makes every
+// PM unique — the chat server silently drops identical repeats, which
+// is why heartbeat.ash's PMs carried an incrementing number too.
 void main()
 {
 	print("ggames ticker started");
+	int tick = 0;
 	int rollover = 1400 - gametime_to_int() / 60 / 1000;
 	while (rollover > 10)
 	{
 		Waitq(30);
-		chat_private("ggames", "ggames-tick");
+		tick += 1;
+		chat_private("ggames", "ggames-tick " + tick);
 		rollover = 1400 - gametime_to_int() / 60 / 1000;
 	}
 }
