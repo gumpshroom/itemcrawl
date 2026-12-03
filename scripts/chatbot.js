@@ -646,7 +646,7 @@ function main(sender, message) {
                 chatPrivate(sender, helpTexts.ticketlist);
                 break;
             }
-            chatPrivate(sender, "my ticket list: https://pastebin.com/rkMzXye9")
+            chatPrivate(sender, "my ticket list: https://github.com/gumpshroom/itemcrawl/blob/js/TICKETS.md")
             chatPrivate(sender, "a ticket only gets used while its mall price is at least " + numberWithCommas(TICKET_MIN_MALL) + " meat and at least " + TICKET_MIN_BARGAIN + "x its minimum sale price (100 meat or 2x autosell, whichever is higher) so every ticket is a genuine bargain..")
             break;
         case "hostlimit":
