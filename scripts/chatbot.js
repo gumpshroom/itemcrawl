@@ -17,6 +17,7 @@ const GAME_TIME = 5; //minutes
 const MIN_PRIZE_FLOOR = 50000;
 const GAME_COOLDOWN_MS = 10 * 60 * 1000;
 const TICKET_MIN_BARGAIN = 5;
+const TICKET_MIN_MALL = 1000;
 function currentJackpotDie() {
     return 50 - (globalObj.jackpotStreak > 45 ? 45 : globalObj.jackpotStreak);
 }
@@ -39,7 +40,7 @@ function ticketMinPrice(item) {
 }
 function ticketIsValid(item) {
     var mp = mallPrice(item);
-    return mp > 0 && mp >= TICKET_MIN_BARGAIN * ticketMinPrice(item);
+    return mp >= TICKET_MIN_MALL && mp >= TICKET_MIN_BARGAIN * ticketMinPrice(item);
 }
 // Bounded scan of the ticket list in random order: returns the NAME of the
 // first stocked item that currently passes the bargain check, or null.
@@ -524,42 +525,50 @@ function main(sender, message) {
                 var shopClear = !globalObj.activeGame && Object.keys(getShop()).length === 0
                 var ticketItemName = shopClear ? pickTicketName() : null
                 if (shopClear && ticketItemName === null) {
-                    chatPrivate(sender, "no valid tickets in stock rn.. a ticket only gets used while its mall price is at least " + TICKET_MIN_BARGAIN + "x its minimum sale price so every ticket is a real bargain. try again later..")
+                    chatPrivate(sender, "no valid tickets in stock rn.. a ticket only gets used while its mall price is at least " + numberWithCommas(TICKET_MIN_MALL) + " meat and at least " + TICKET_MIN_BARGAIN + "x its minimum sale price so every ticket is a real bargain. try again later..")
                 } else if (shopClear) {
                     var item = Item.get(ticketItemName)
                     var ticketPrice = ticketMinPrice(item)
+                    // Tick-driven state machine (2026-12-03): the game
+                    // state lives in ggamesGlobalObj.json and the bot's
+                    // self-PM tick chain advances it (tickGame) — main()
+                    // returns NOW, so donations and other commands keep
+                    // processing while a game runs. The old blocking wait
+                    // loop stalled the whole event queue ~7 min per game.
+                    // The serial is captured and the game ANNOUNCED before
+                    // the tickets are listed: the announcement only needs
+                    // the item and price, and in production it was
+                    // reaching /games after games had ended because it
+                    // queued behind the listing fetches.
+                    globalObj.activeGame = {
+                        type: "ar",
+                        phase: "open",
+                        host: sender,
+                        prize: prize,
+                        isPublic: !!isPublic,
+                        testMode: testMode,
+                        itemName: ticketItemName,
+                        ticketPrice: ticketPrice,
+                        logSerial: shopLogSerial(),
+                        gameSize: 10,
+                        startedAt: Date.now(),
+                        warned60: false,
+                        warned30: false,
+                        pulled: false,
+                        pullAt: 0,
+                        settleAttempts: 0
+                    }
+                    saveGlobal()
+                    gameAnnounce(globalObj.activeGame, "AR requested by " + sender + " with prize 1d" + numberWithCommas(prize) + " meat !! tickets r " + ticketItemName + " at " + numberWithCommas(ticketPrice) + " meat each in my store (mall price ~" + numberWithCommas(mallPrice(item)) + "), limit 1 per person" + (globalObj.recentWinners.length > 0 ? ".. sitting out this draw (won recently): " + globalObj.recentWinners.join(", ") : ""))
                     print(putShopConfirm(ticketPrice, 1, 10, item));
                     refreshShop();
                     if (Object.keys(getShop()).length === 0) {
+                        gameAnnounce(globalObj.activeGame, "game cancelled.. i couldnt list the tickets, nothing was charged")
                         chatPrivate(sender, "couldnt list the tickets, game cancelled. nothing was charged..")
-                    } else {
-                        // Tick-driven state machine (2026-12-03): the game
-                        // state lives in ggamesGlobalObj.json and the
-                        // ticker's 30s self-PMs advance it (tickGame) —
-                        // main() returns NOW, so donations and other
-                        // commands keep processing while a game runs. The
-                        // old blocking wait loop stalled the whole event
-                        // queue for ~7 minutes per game.
-                        globalObj.activeGame = {
-                            type: "ar",
-                            phase: "open",
-                            host: sender,
-                            prize: prize,
-                            isPublic: !!isPublic,
-                            testMode: testMode,
-                            itemName: ticketItemName,
-                            ticketPrice: ticketPrice,
-                            logSerial: shopLogSerial(),
-                            gameSize: 10,
-                            startedAt: Date.now(),
-                            warned60: false,
-                            warned30: false,
-                            pulled: false,
-                            pullAt: 0
-                        }
+                        globalObj.activeGame = null
                         saveGlobal()
+                    } else {
                         sendTick()
-                        gameAnnounce(globalObj.activeGame, "AR requested by " + sender + " with prize 1d" + numberWithCommas(prize) + " meat !! tickets r " + ticketItemName + " at " + numberWithCommas(ticketPrice) + " meat each in my store (mall price ~" + numberWithCommas(mallPrice(item)) + "), limit 1 per person" + (globalObj.recentWinners.length > 0 ? ".. sitting out this draw (won recently): " + globalObj.recentWinners.join(", ") : ""))
                     }
                 } else {
                     chatPrivate(sender, "game already running")
@@ -638,7 +647,7 @@ function main(sender, message) {
                 break;
             }
             chatPrivate(sender, "my ticket list: https://pastebin.com/rkMzXye9")
-            chatPrivate(sender, "a ticket only gets used while its mall price is at least " + TICKET_MIN_BARGAIN + "x its minimum sale price (100 meat or 2x autosell, whichever is higher) so every ticket is a genuine bargain..")
+            chatPrivate(sender, "a ticket only gets used while its mall price is at least " + numberWithCommas(TICKET_MIN_MALL) + " meat and at least " + TICKET_MIN_BARGAIN + "x its minimum sale price (100 meat or 2x autosell, whichever is higher) so every ticket is a genuine bargain..")
             break;
         case "hostlimit":
             if (shouldShowHelp(args, "hostlimit")) {
@@ -984,12 +993,19 @@ function tickGame() {
     }
 }
 function tickAR(g) {
-    refreshShop()
-    if (Object.keys(getShop()).length === 0) {
+    if (g.phase === "settling") {
         settleAR(g)
         return
     }
     var elapsed = (Date.now() - g.startedAt) / 1000
+    var needShop = g.pulled || elapsed >= 400 || (!g.warned60 && elapsed >= 280) || (!g.warned30 && elapsed >= 370) || (Math.floor(elapsed) % 30) < 8
+    if (needShop) {
+        refreshShop()
+        if (Object.keys(getShop()).length === 0) {
+            settleAR(g)
+            return
+        }
+    }
     if (!g.pulled) {
         if (!g.warned60 && elapsed >= 300) {
             g.warned60 = true
@@ -1017,10 +1033,40 @@ function tickAR(g) {
         }
     }
 }
+// Collect this game's ticket sales from the shop log. Primary source:
+// entries with serials above the serial captured when the game was
+// created (the log is newest-first and serial-prefixed — proven live
+// 2026-12-03). Fallback: if the window comes up short, the newest
+// gameSize sales of this item in the whole log — sound because the
+// shop was empty when the game listed and only this game's tickets of
+// the item were on sale while it ran. Returned in sale order.
+function collectSaleEntries(g) {
+    var fullLog = getShopLog()
+    var all = []
+    var windowed = []
+    for (var li = 0; li < fullLog.length; li++) {
+        var line = String(fullLog[li])
+        var em = line.match(/ (\d\d:\d\d:\d\d) (.*) bought (\d+) \((.*)\)/)
+        if (!em || em[4] !== g.itemName) continue
+        var sm = line.match(/^(\d+):/)
+        var entry = { time: em[1], buyer: em[2], qty: em[3], serial: sm ? toInt(sm[1]) : 0 }
+        all.push(entry)
+        if (entry.serial > (g.logSerial || 0)) windowed.push(entry)
+    }
+    var entries = windowed
+    if (entries.length < g.gameSize && all.length > entries.length) {
+        var have = {}
+        for (var hi = 0; hi < entries.length; hi++) have[entries[hi].serial + "|" + entries[hi].buyer] = true
+        for (var ai = 0; ai < all.length && entries.length < g.gameSize; ai++) {
+            var key = all[ai].serial + "|" + all[ai].buyer
+            if (!have[key]) { have[key] = true; entries.push(all[ai]) }
+        }
+    }
+    entries.sort(function (a, b) { return a.serial - b.serial })
+    var newest = fullLog.length > 0 ? String(fullLog[0]).match(/^(\d+):/) : null
+    return { entries: entries, logLength: fullLog.length, newestSerial: newest ? toInt(newest[1]) : 0 }
+}
 function settleAR(g) {
-    if (g.phase === "settling") return
-    g.phase = "settling"
-    saveGlobal()
     var sender = g.host
     var prize = g.prize
     var isPublic = g.isPublic
@@ -1028,22 +1074,25 @@ function settleAR(g) {
     var ticketItemName = g.itemName
     var ticketPrice = g.ticketPrice
     var gameSize = g.gameSize
-    // hardened draw: only sales logged AFTER this game listed count, only
-    // for this game's ticket item, and the count must match the tickets
-    // actually sold; anything else voids the game with refunds instead of
-    // paying a stale or wrong winner. The host and the last two games'
-    // winners sit out the draw.
-    var saleEntries = []
-    var fullLog = getShopLog()
-    for (var li = 0; li < fullLog.length; li++) {
-        var sm = String(fullLog[li]).match(/^(\d+):/)
-        if (!sm || toInt(sm[1]) <= (g.logSerial || 0)) continue
-        var em = String(fullLog[li]).match(/ (\d\d:\d\d:\d\d) (.*) bought (\d+) \((.*)\)/)
-        if (em && em[4] === ticketItemName) {
-            saleEntries.push({ time: em[1], buyer: em[2], qty: em[3] })
-        }
+    // hardened draw: only this game's own sales count, and the count
+    // must match the tickets actually sold; anything else voids the
+    // game with refunds instead of paying a stale or wrong winner.
+    // The host and the last two games' winners sit out the draw.
+    var found = collectSaleEntries(g)
+    var saleEntries = found.entries
+    print("settle check: sold=" + gameSize + " entries=" + saleEntries.length + " logLength=" + found.logLength + " newestSerial=" + found.newestSerial + " gameSerial=" + (g.logSerial || 0) + " attempt=" + (g.settleAttempts || 0))
+    if (gameSize > 0 && saleEntries.length < gameSize && (g.settleAttempts || 0) < 3) {
+        // the shop log read can lag or come back stale under load —
+        // production games voided with "0 sales logged" while their
+        // tickets had really sold (2026-12-03). Retry on the next
+        // ticks before voiding a game whose buyers are real.
+        g.settleAttempts = (g.settleAttempts || 0) + 1
+        g.phase = "settling"
+        saveGlobal()
+        return
     }
-    saleEntries.reverse() // the log is newest-first; the draw pool reads in sale order
+    g.phase = "settling"
+    saveGlobal()
     if (gameSize <= 0 || saleEntries.length < gameSize) {
         gameAnnounce(g, "game void.. the ticket sales didnt check out (" + saleEntries.length + " of " + gameSize + " sales logged) so im refunding all the buyers, no prize paid")
         refundBuyers(saleEntries, ticketPrice)

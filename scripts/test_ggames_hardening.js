@@ -18,6 +18,8 @@ function resetFixture() {
     meat: 1000000,
     shop: {},
     shopLog: [],
+    logFrozenAt: null,
+    noSerials: false,
     stock: {},
     prices: {}, // name -> {autosell, mall}
     idToName: {},
@@ -98,7 +100,13 @@ const kolmafiaStub = {
   getShop: () => Object.assign({}, F.shop),
   // the real log is newest-first with serial prefixes and dates:
   // "5570: 12/03/26 07:09:23 X bought 1 (item) for 100 Meat."
-  getShopLog: () => F.shopLog.map((line, i) => (i + 1) + ": 12/03/26" + line).reverse(),
+  // F.logFrozenAt = n: only the first n fixture entries are visible
+  // (a stale/lagging log read). F.noSerials: lines lose their serial
+  // prefixes (exercises the newest-sales fallback in the draw).
+  getShopLog: () => {
+    const srcLog = F.logFrozenAt != null ? F.shopLog.slice(0, F.logFrozenAt) : F.shopLog;
+    return srcLog.map((line, i) => F.noSerials ? "12/03/26" + line : (i + 1) + ": 12/03/26" + line).reverse();
+  },
   putShopConfirm: () => "listed",
   takeShop: (item) => { delete F.shop[item.name]; },
   shopAmount: (item) => F.shop[item.name] || 0,
@@ -141,8 +149,8 @@ function pmTo(name, part) {
   return F.chatPrivateCalls.some((c) => c.to === name && c.msg.includes(part));
 }
 function announced(part) { return F.chatMacroCalls.some((m) => m.includes(part)); }
-// the live game clock is ggames-ticker.ash PMing the bot "ggames-tick N"
-// every 30s (N increments — the chat server drops identical repeats);
+// the live game clock is the bot PMing ITSELF "ggames-tick N" (the
+// chain advances the game state machine one step per tick event);
 // the tests drive the exact same path through main()
 let tickCounter = 0;
 function fireTicks(n) {
@@ -207,7 +215,7 @@ const seven = ["v1","v2","v3","v4","v5","v6","v7"];
 F.sellPlan = { at: 1, amount: 0, entries: seven.map((b, i) => entry(b, "03:0" + i + ":00")) };
 main = loadBot(baseState({ donorTable: { hosta: { total: 0, allocated: 500000 } } }));
 main("hosta", "host 100k");
-fireTicks(1);
+fireTicks(6); // settle retries the short log read 3 times, then voids
 check("void: announced", announced("game void"));
 check("void: every buyer refunded the 200 ticket price", seven.every((b) => paidMeat(b, 200)));
 check("void: no winner paid, no game counted", !F.visits.some((u) => u.includes("you won ggame")) && savedState().gamesCount === 0);
@@ -424,6 +432,41 @@ for (const n of ["ice harvest", "zombie", "Game Grid ticket", "chaos popcorn", "
 main = loadBot(baseState({}));
 main("hosta", "nwi");
 check("nwi fallback: flat stock still forms a 5-item shelf", !!savedState().activeGame && savedState().activeGame.shelf.length === 5);
+
+
+// ---------- 22. settle retry: a stale shop log read must not void a sold game ----------
+resetFixture(); stockValidItem(); rigRandom(0, 0.5, 0.5);
+const rb = ["r1","r2","r3","r4","r5","r6","r7","r8","r9","r10"];
+F.sellPlan = { at: 1, amount: 0, entries: rb.map((b, i) => entry(b, "05:0" + i + ":00")) };
+F.logFrozenAt = 0; // the log read shows nothing sold, though all 10 sold
+main = loadBot(baseState({ donorTable: { hosta: { total: 0, allocated: 500000 } } }));
+main("hosta", "host 100k");
+fireTicks(3);
+check("retry: no void while the log read is stale", !announced("game void") && !!savedState().activeGame);
+check("retry: nobody paid yet", !paidMeat("r1", 45000));
+F.logFrozenAt = null; // the log catches up
+fireTicks(3);
+check("retry: winner paid once the log catches up", paidMeat("r1", 45000, "you won ggame"));
+check("retry: game closed, counted", savedState().gamesCount === 1 && !savedState().activeGame);
+
+// ---------- 23. draw fallback: sales found even with unparseable serials ----------
+resetFixture(); stockValidItem(); rigRandom(0, 0.5, 0.5);
+F.noSerials = true;
+const fb = ["f1","f2","f3","f4","f5","f6","f7","f8","f9","f10"];
+F.sellPlan = { at: 1, amount: 0, entries: fb.map((b, i) => entry(b, "06:0" + i + ":00")) };
+main = loadBot(baseState({ donorTable: { hosta: { total: 0, allocated: 500000 } } }));
+main("hosta", "host 100k");
+fireTicks(2);
+check("fallback: winner paid from the newest-sales scan", paidMeat("f1", 45000, "you won ggame"));
+
+// ---------- 24. ticket floor: 9x the minimum but under 1,000 meat is still junk ----------
+resetFixture();
+F.prices["candy carrot"] = { autosell: 50, mall: 900 };
+F.stock["candy carrot"] = 20;
+main = loadBot(baseState({ donorTable: { hosta: { total: 0, allocated: 500000 } } }));
+main("hosta", "host 100k");
+check("floor: host told no valid tickets", pmTo("hosta", "no valid tickets in stock rn"));
+check("floor: no game started", !F.savedJson || !savedState().activeGame);
 
 console.log(failures === 0 ? "\nALL HARDENING TESTS PASSED" : "\n" + failures + " FAILURES");
 process.exit(failures === 0 ? 0 : 1);
