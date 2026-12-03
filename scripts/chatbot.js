@@ -98,6 +98,8 @@ globalObj.publicPoolUsage = globalObj.publicPoolUsage ? globalObj.publicPoolUsag
 globalObj.jackpotStreak = globalObj.jackpotStreak ? globalObj.jackpotStreak : 0
 globalObj.jackpot = globalObj.jackpot ? globalObj.jackpot : 0
 globalObj.lastGameEndAt = globalObj.lastGameEndAt ? globalObj.lastGameEndAt : 0
+globalObj.lastTickAt = globalObj.lastTickAt ? globalObj.lastTickAt : 0
+globalObj.tickSeq = globalObj.tickSeq ? globalObj.tickSeq : 0
 globalObj.processedKmailIds = globalObj.processedKmailIds ? globalObj.processedKmailIds : []
 globalObj.recentWinners = globalObj.recentWinners ? globalObj.recentWinners : []
 globalObj.activeGame = globalObj.activeGame ? globalObj.activeGame : null
@@ -259,14 +261,18 @@ for (var i = 0; i < sortedAllTimeDonors.length; i++) {
 function main(sender, message) {
     // Never react to our own messages: replying to ourselves is what caused
     // the reply-loop StackOverflowError behind the 2026-12-02 chat ban.
-    // game clock tick: ggames-ticker.ash PMs the bot "ggames-tick" every
-    // 30s — that self-PM is the only clock this runtime gives a chatbot
-    // script (its JS sandbox exposes no Java timers at all), and each
-    // tick advances any live game's state machine a step. Only the bot
-    // itself can send it (the sender is server-set), and it is never
-    // treated as a player message or replied to.
+    // game clock tick: the bot PMs ITSELF "ggames-tick N" and each of
+    // those events advances any live game's state machine a step, then
+    // sends the next tick — a self-sustaining chain (see sendTick). Only
+    // the bot itself can send it (the sender is server-set), and it is
+    // never treated as a player message or replied to.
     if ((sender === myName() || (/^\d+$/.test(sender) && toInt(sender) === myId())) && /^ggames-tick( \d+)?$/.test(message.trim())) {
+        globalObj.lastTickAt = Date.now()
         tickGame()
+        if (globalObj.activeGame) {
+            saveGlobal()
+            sendTick()
+        }
         return
     }
     if (sender === myName()) {
@@ -274,6 +280,10 @@ function main(sender, message) {
     }
     if (/^\d+$/.test(sender) && toInt(sender) === myId()) {
         return
+    }
+    if (globalObj.activeGame && Date.now() - (globalObj.lastTickAt || 0) > 45000) {
+        // the tick chain broke (a PM got dropped somewhere) — reseed it
+        sendTick()
     }
     if (message.includes("New message received from")) {
         //open package
@@ -548,6 +558,7 @@ function main(sender, message) {
                             pullAt: 0
                         }
                         saveGlobal()
+                        sendTick()
                         gameAnnounce(globalObj.activeGame, "AR requested by " + sender + " with prize 1d" + numberWithCommas(prize) + " meat !! tickets r " + ticketItemName + " at " + numberWithCommas(ticketPrice) + " meat each in my store (mall price ~" + numberWithCommas(mallPrice(item)) + "), limit 1 per person" + (globalObj.recentWinners.length > 0 ? ".. sitting out this draw (won recently): " + globalObj.recentWinners.join(", ") : ""))
                     }
                 } else {
@@ -802,6 +813,7 @@ function main(sender, message) {
                 phaseAt: Date.now()
             }
             saveGlobal()
+            sendTick()
             gameAnnounce(globalObj.activeGame, "nobody wants it!! first 5 ppl to pm me 'join' play.. the shelf: " + shelfNames.map(function (n) { return n + " (" + numberWithCommas(shelfValues[n]) + " meat)" }).join(", ") + ". when everyones in ill pm the players, then u pm me ur pick and if ur the only one who picked it, its urs!!")
             break;
         case "join":
@@ -909,13 +921,24 @@ function main(sender, message) {
 // ---- game engine (2026-12-03) ----
 // Games are tick-driven state machines persisted in ggamesGlobalObj.json
 // (globalObj.activeGame). main() starts a game and returns immediately;
-// ggames-ticker.ash PMs the bot every 30s and each of those events calls
-// tickGame(). This replaces the old blocking in-main() game loop (which
-// stalled every other event for the length of a game). A Java timer is
-// NOT possible here: this runtime's JS sandbox exposes no Java access
-// (no `java` global, no `Packages` — both proven live 2026-12-03).
+// the bot's self-PM tick chain (see sendTick) advances tickGame() every
+// few seconds while a game is live. This replaces the old blocking
+// in-main() game loop, which stalled every other event for the length
+// of a game.
 function saveGlobal() {
     bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json")
+}
+// The game clock (2026-12-03): the bot PMs ITSELF the next tick. Each
+// tick event advances the state machine and, while a game is live,
+// sends the next tick — a self-sustaining chain with a ~5-10s cycle
+// (chat round trip + poller). The number makes each PM unique (the
+// chat server drops identical repeats). Two earlier designs died live:
+// a Java timer (this runtime's JS sandbox exposes no Java at all) and
+// an ASH ticker script (aborted by a ConcurrentModificationException
+// minutes after boot). This one uses only the bot's normal PM path.
+function sendTick() {
+    globalObj.tickSeq = (globalObj.tickSeq || 0) + 1
+    chatPrivate(myName(), "ggames-tick " + globalObj.tickSeq)
 }
 function gameAnnounce(g, msg) {
     if (g && g.testMode) {
