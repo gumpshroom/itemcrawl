@@ -96,7 +96,9 @@ const kolmafiaStub = {
     }
   },
   getShop: () => Object.assign({}, F.shop),
-  getShopLog: () => F.shopLog.slice(),
+  // the real log is newest-first with serial prefixes and dates:
+  // "5570: 12/03/26 07:09:23 X bought 1 (item) for 100 Meat."
+  getShopLog: () => F.shopLog.map((line, i) => (i + 1) + ": 12/03/26" + line).reverse(),
   putShopConfirm: () => "listed",
   takeShop: (item) => { delete F.shop[item.name]; },
   shopAmount: (item) => F.shop[item.name] || 0,

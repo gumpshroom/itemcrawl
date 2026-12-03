@@ -549,7 +549,7 @@ function main(sender, message) {
                             testMode: testMode,
                             itemName: ticketItemName,
                             ticketPrice: ticketPrice,
-                            logMark: getShopLog().length,
+                            logSerial: shopLogSerial(),
                             gameSize: 10,
                             startedAt: Date.now(),
                             warned60: false,
@@ -925,6 +925,16 @@ function main(sender, message) {
 // few seconds while a game is live. This replaces the old blocking
 // in-main() game loop, which stalled every other event for the length
 // of a game.
+// The shop log is NEWEST-first and every entry is prefixed with a
+// serial number ("5570: 12/03/26 07:09:23 X bought 1 (item) for ...") —
+// both facts proven live 2026-12-03 via a console dump. A game's sales
+// are the entries with serials greater than the serial at game start.
+function shopLogSerial() {
+    const log = getShopLog()
+    if (!log || log.length === 0) return 0
+    const m = String(log[0]).match(/^(\d+):/)
+    return m ? toInt(m[1]) : 0
+}
 function saveGlobal() {
     bufferToFile(JSON.stringify(globalObj), "./ggamesGlobalObj.json")
 }
@@ -1025,12 +1035,15 @@ function settleAR(g) {
     // winners sit out the draw.
     var saleEntries = []
     var fullLog = getShopLog()
-    for (var li = g.logMark; li < fullLog.length; li++) {
-        var em = fullLog[li].match(/ (\d\d:\d\d:\d\d) (.*) bought (\d+) \((.*)\)/)
+    for (var li = 0; li < fullLog.length; li++) {
+        var sm = String(fullLog[li]).match(/^(\d+):/)
+        if (!sm || toInt(sm[1]) <= (g.logSerial || 0)) continue
+        var em = String(fullLog[li]).match(/ (\d\d:\d\d:\d\d) (.*) bought (\d+) \((.*)\)/)
         if (em && em[4] === ticketItemName) {
             saleEntries.push({ time: em[1], buyer: em[2], qty: em[3] })
         }
     }
+    saleEntries.reverse() // the log is newest-first; the draw pool reads in sale order
     if (gameSize <= 0 || saleEntries.length < gameSize) {
         gameAnnounce(g, "game void.. the ticket sales didnt check out (" + saleEntries.length + " of " + gameSize + " sales logged) so im refunding all the buyers, no prize paid")
         refundBuyers(saleEntries, ticketPrice)
