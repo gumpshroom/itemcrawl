@@ -418,5 +418,14 @@ main = loadBot(st);
 fireTicks(1);
 check("nwi: under 3 players cancels and clears the shelf", announced("nwi cancelled") && Object.keys(F.shop).length === 0 && !savedState().activeGame);
 
+// ---------- 21. nwi shelf fallback: no gradient, still a shelf ----------
+resetFixture();
+for (const n of ["ice harvest", "zombie", "Game Grid ticket", "chaos popcorn", "milk of magnesium"]) {
+  F.prices[n] = { autosell: 100, mall: 6000 }; F.stock[n] = 2;
+}
+main = loadBot(baseState({}));
+main("hosta", "nwi");
+check("nwi fallback: flat stock still forms a 5-item shelf", !!savedState().activeGame && savedState().activeGame.shelf.length === 5);
+
 console.log(failures === 0 ? "\nALL HARDENING TESTS PASSED" : "\n" + failures + " FAILURES");
 process.exit(failures === 0 ? 0 : 1);

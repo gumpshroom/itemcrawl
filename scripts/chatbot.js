@@ -261,7 +261,10 @@ for (var i = 0; i < sortedAllTimeDonors.length; i++) {
 function main(sender, message) {
     // Never react to our own messages: replying to ourselves is what caused
     // the reply-loop StackOverflowError behind the 2026-12-02 chat ban.
-    if (sender === myName() || toInt(sender) === myId()) {
+    if (sender === myName()) {
+        return
+    }
+    if (/^\d+$/.test(sender) && toInt(sender) === myId()) {
         return
     }
     if (message.includes("New message received from")) {
@@ -1123,7 +1126,12 @@ function buildShelf() {
             if (c.mall >= lo && c.mall <= hi) { shelf.push(c); break }
         }
     }
-    if (shelf.length < 5) return null
+    if (shelf.length < 5) {
+        // no clean gradient in stock — fall back to the 5 most valuable
+        // stocked candidates rather than refusing to run at all
+        if (cands.length >= 5) return cands.slice(0, 5)
+        return null
+    }
     return shelf
 }
 function sendItemGift(to, item, note) {
